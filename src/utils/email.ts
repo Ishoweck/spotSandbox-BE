@@ -5,11 +5,15 @@ dotenv.config()
 import { logger } from './logger';
 import { deliverEmail } from '../services/email-provider.service';
 
-// Vendorspot logo served from the backend's public/ folder
-const LOGO_URL = `${process.env.BACKEND_URL || 'https://vapp-be.onrender.com'}/logo.png`;
+// Vendorspot logo on Cloudinary, resized to 152px wide (4x the 38px display size).
+// Served from the CDN so it loads even while the Render server is waking up.
+// Source file: public/logo.png, uploaded as brand/vendorspot-logo.
+export const LOGO_URL =
+  process.env.EMAIL_LOGO_URL ||
+  'https://res.cloudinary.com/dt2il3eyn/image/upload/c_scale,w_152/brand/vendorspot-logo.png';
 
 // Shared logo HTML used in all email headers
-const emailLogo = `
+export const emailLogo = `
   <table role="presentation" cellspacing="0" cellpadding="0" border="0">
     <tr>
       <td style="vertical-align:middle;padding-right:10px;">

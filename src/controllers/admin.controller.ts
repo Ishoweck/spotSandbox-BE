@@ -35,7 +35,8 @@ import {
 } from '../models/Additional';
 import { notificationService, emitOrderStatusUpdate } from '../services/notification.service';
 import { shipBubbleService } from '../services/shipbubble.service';
-import { sendEmail, sendActivationEmail, sendVendorWelcomeEmail, sendFounderWelcomeEmail, sendProductPostingGuideEmail, sendNinReuploadRequestEmail } from '../utils/email';
+import { sendEmail, sendActivationEmail, sendVendorWelcomeEmail, sendFounderWelcomeEmail, sendProductPostingGuideEmail, sendNinReuploadRequestEmail, emailLogo } from '../utils/email';
+import { uploadToCloudinary } from '../utils/cloudinary';
 import { enqueueEmail, EmailJobType } from '../utils/email-queue';
 import { sendPushNotification } from '../config/firebase';
 import { getPaginationMeta, generateSlug } from '../utils/helpers';
@@ -4648,6 +4649,28 @@ export const broadcastNotification = asyncHandler(
       return;
     }
 
+    // Optional banner picture shown at the top of the email, in the push and in-app.
+    // Accepts a fresh upload (data URL) or an image already hosted over https.
+    let bannerImage: string | undefined;
+    const rawBanner = req.body.bannerImage;
+    if (typeof rawBanner === 'string' && rawBanner.trim()) {
+      if (rawBanner.startsWith('data:image/')) {
+        try {
+          bannerImage = (await uploadToCloudinary(rawBanner, 'broadcasts')).url;
+        } catch {
+          res.status(400).json({ success: false, message: 'Could not upload the banner image. Try a smaller JPG or PNG.' });
+          return;
+        }
+      } else if (/^https:\/\/\S+$/.test(rawBanner.trim())) {
+        bannerImage = rawBanner.trim();
+      } else {
+        res.status(400).json({ success: false, message: 'bannerImage must be an uploaded image or an https link' });
+        return;
+      }
+    }
+    const notificationData: Record<string, string> | undefined =
+      extraData || bannerImage ? { ...(extraData || {}), ...(bannerImage ? { imageUrl: bannerImage } : {}) } : undefined;
+
     // Build user filter based on segment
     const userFilter: any = { status: UserStatus.ACTIVE };
     if (rawSegment === 'customers') userFilter.role = UserRole.CUSTOMER;
@@ -4672,7 +4695,7 @@ export const broadcastNotification = asyncHandler(
     res.json({
       success: true,
       message: `Notification broadcast queued for ${recipientCount} user(s)`,
-      data: { recipientCount, segment: rawSegment, type, channels, personalized },
+      data: { recipientCount, segment: rawSegment, type, channels, personalized, bannerImage },
     });
 
     // Mail-merge data: vendors are addressed by business name
@@ -4701,7 +4724,7 @@ export const broadcastNotification = asyncHandler(
     if (channels.includes('inapp')) {
       notificationService
         .sendToMany({
-          userIds, type, title, message, link, skipPush: true, data: extraData,
+          userIds, type, title, message, link, skipPush: true, data: notificationData,
           render: personalized
             ? (id) => ({ title: fill(title, id), message: fill(message, id) })
             : undefined,
@@ -4714,7 +4737,7 @@ export const broadcastNotification = asyncHandler(
       const pushData: Record<string, string> = {
         type,
         ...(link ? { link } : {}),
-        ...(extraData || {}),
+        ...(notificationData || {}),
       };
       const expoTokens = (u: any): string[] =>
         (u.fcmTokens || []).filter((t: string) => typeof t === 'string' && t.startsWith('ExponentPushToken'));
@@ -4727,7 +4750,7 @@ export const broadcastNotification = asyncHandler(
             await Promise.allSettled(
               withTokens.slice(i, i + 20).map((u) => {
                 const id = u._id.toString();
-                return sendPushNotification(expoTokens(u), fill(title, id), fill(message, id), pushData);
+                return sendPushNotification(expoTokens(u), fill(title, id), fill(message, id), pushData, bannerImage);
               })
             );
           }
@@ -4737,7 +4760,7 @@ export const broadcastNotification = asyncHandler(
       } else {
         const allTokens: string[] = users.flatMap(expoTokens);
         if (allTokens.length > 0) {
-          sendPushNotification(allTokens, title, message, pushData)
+          sendPushNotification(allTokens, title, message, pushData, bannerImage)
             .catch((err: any) => logger.error('Broadcast push failed:', err?.message));
         } else {
           logger.info('Broadcast push: no valid Expo tokens found');
@@ -4747,7 +4770,7 @@ export const broadcastNotification = asyncHandler(
 
     // ── EMAIL channel (Resend) ──
     if (channels.includes('email')) {
-      const sharedHtml = personalized ? '' : buildBroadcastEmailHtml(title, message, link);
+      const sharedHtml = personalized ? '' : buildBroadcastEmailHtml(title, message, link, bannerImage);
 
       // Send concurrently in batches of 20 to avoid flooding Resend
       const batchSize = 20;
@@ -4759,7 +4782,7 @@ export const broadcastNotification = asyncHandler(
               const id = u._id.toString();
               // Values are escaped in the HTML body; the subject is plain text
               const html = personalized
-                ? buildBroadcastEmailHtml(fill(title, id, escapeHtml), fill(message, id, escapeHtml), link)
+                ? buildBroadcastEmailHtml(fill(title, id, escapeHtml), fill(message, id, escapeHtml), link, bannerImage)
                 : sharedHtml;
               return sendEmail({ to: u.email, subject: fill(title, id), html }).catch((err: any) =>
                 logger.warn(`Broadcast email failed for ${u.email}:`, err?.message)
@@ -4777,11 +4800,19 @@ export const broadcastNotification = asyncHandler(
   }
 );
 
-function buildBroadcastEmailHtml(title: string, message: string, link?: string): string {
+export function buildBroadcastEmailHtml(title: string, message: string, link?: string, bannerImage?: string): string {
   const year = new Date().getFullYear();
+  const safeLink = link ? escapeHtml(link) : '';
+  const bannerImg = bannerImage
+    ? `<img src="${escapeHtml(bannerImage)}" alt="" width="600" style="display:block;width:100%;max-width:600px;height:auto;border:0;" />`
+    : '';
+  // The banner is clickable when the broadcast has a link
+  const banner = bannerImage
+    ? `<tr><td style="padding:0;">${safeLink ? `<a href="${safeLink}" style="display:block;">${bannerImg}</a>` : bannerImg}</td></tr>`
+    : '';
   const ctaButton = link
     ? `<div style="text-align:center;margin:28px 0;">
-        <a href="${link}" style="display:inline-block;padding:12px 28px;background:#ff6600;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:15px;">
+        <a href="${safeLink}" style="display:inline-block;padding:12px 28px;background:#CC3366;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;font-size:15px;">
           View Details
         </a>
        </div>`
@@ -4793,23 +4824,24 @@ function buildBroadcastEmailHtml(title: string, message: string, link?: string):
 <body style="margin:0;padding:0;background:#f5f5f5;font-family:Arial,sans-serif;">
   <table width="100%" cellpadding="0" cellspacing="0" style="background:#f5f5f5;padding:32px 16px;">
     <tr><td align="center">
-      <table width="600" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:12px;overflow:hidden;max-width:100%;">
+      <table width="600" cellpadding="0" cellspacing="0" style="background:#ffffff;border-radius:12px;overflow:hidden;max-width:100%;border:1px solid #e5e7eb;">
         <!-- Header -->
         <tr>
-          <td style="background:#ff6600;padding:24px 32px;text-align:center;">
-            <h1 style="margin:0;color:#ffffff;font-size:26px;font-weight:700;letter-spacing:-0.5px;">VendorSpot</h1>
+          <td style="padding:24px 32px;">
+            ${emailLogo}
           </td>
         </tr>
+        ${banner}
         <!-- Body -->
         <tr>
-          <td style="padding:36px 32px;">
+          <td style="padding:32px 32px 36px;">
             <h2 style="margin:0 0 16px;color:#1a1a1a;font-size:22px;font-weight:700;">${title}</h2>
             <p style="margin:0 0 24px;color:#555555;font-size:16px;line-height:1.7;">${message.replace(/\n/g, '<br>')}</p>
             ${ctaButton}
             <hr style="border:none;border-top:1px solid #eeeeee;margin:24px 0;">
             <p style="margin:0;color:#999999;font-size:13px;line-height:1.6;">
-              You received this message because you are a VendorSpot user.<br>
-              © ${year} VendorSpot. All rights reserved.
+              You received this message because you are a Vendorspot user.<br>
+              &copy; ${year} Vendorspot. All rights reserved.
             </p>
           </td>
         </tr>

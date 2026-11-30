@@ -17,14 +17,13 @@ import { ChatMessage } from '../models/Additional';
 import { AppError } from '../middleware/error';
 import { notificationService } from '../services/notification.service';
 import { gatherStatementData, generateStatementPDF } from '../services/statement.service';
-import { sendEmail } from '../utils/email';
+import { sendEmail, LOGO_URL } from '../utils/email';
 import { generateSlug } from '../utils/helpers';
 import { readSelfDeliveryPricing } from '../utils/selfDeliveryPricing';
 import { verifyNINWithSelfie } from '../services/dojah.service';
 import { trackEvent, SlackEvent } from '../utils/slack-events';
 import { markKycSubmitted, notifyKycUploaded } from '../utils/kycReview';
 
-const LOGO_URL = `${process.env.BACKEND_URL || 'https://vapp-be.onrender.com'}/logo.png`;
 import { logger } from '../utils/logger';
 
 const STATS_CACHE_HOURS = 24;

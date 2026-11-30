@@ -8,7 +8,10 @@ export const sendPushNotification = async (
   tokens: string[],
   title: string,
   body: string,
-  data?: Record<string, string>
+  data?: Record<string, string>,
+  // Optional picture shown in the expanded notification (Android shows it as is;
+  // iOS needs a notification service extension in the app to display it)
+  imageUrl?: string
 ): Promise<void> => {
   if (tokens.length === 0) return;
 
@@ -31,6 +34,7 @@ export const sendPushNotification = async (
     data: data || {},
     priority: 'high' as const,
     channelId: 'default',
+    ...(imageUrl ? { richContent: { image: imageUrl } } : {}),
   }));
 
   // Send in chunks of 100 (Expo's limit)
